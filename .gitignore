@@ -1,0 +1,29 @@
+# Secrets
+.env
+*.pem
+*.key
+
+# Terraform: state can contain account details
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+infra/build/
+
+# Local environment and data
+.databricks/
+.venv/
+.jdk/
+data/
+spark-warehouse/
+metastore_db/
+derby.log
+__pycache__/
+*.egg-info/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+# Local Claude Code notes
+CLAUDE.md

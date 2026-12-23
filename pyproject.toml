@@ -1,0 +1,43 @@
+[project]
+name = "stm-ghost-buses"
+version = "0.1.0"
+description = "Measures how many scheduled STM bus trips never show up"
+requires-python = ">=3.11"
+# 3.x needs a newer protobuf than Databricks has. 2.0 misreads the "NEW" trip status.
+dependencies = ["gtfs-realtime-bindings==2.2.0"]
+
+[project.optional-dependencies]
+dev = [
+    "pyspark==4.0.1",
+    "delta-spark==4.0.0",
+    "protobuf==6.33.5", # the version on Databricks
+    "boto3>=1.35",
+    "certifi",
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "lambdas"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ghostbuses", "collector", "static_schedule", "helpers"]
+
+[tool.ruff.lint.per-file-ignores]
+# Imports come after the path is set. Databricks provides the undefined names.
+"databricks/*" = ["F821", "E402"]
+"scripts/*" = ["E402"]
