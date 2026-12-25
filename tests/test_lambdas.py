@@ -70,3 +70,35 @@ def test_schedule_is_saved_only_when_it_changes(tmp_path):
     assert manifest["captured_date"] == "2026-12-01"
     table = tmp_path / f"s3/static/tables/calendar/version={version}/calendar.txt.gz"
     assert gzip.decompress(table.read_bytes()).startswith(b"service_id,monday")
+
+
+def fake_downloads(monkeypatch, failures):
+    """Make the first downloads fail, on a fake clock so the test does not wait."""
+    clock = {"now": 0, "tries": 0}
+
+    def download(path):
+        clock["tries"] += 1
+        clock["now"] += 16  # how long a failed connection took on 2026-12-25
+        if clock["tries"] <= failures:
+            raise urllib.error.URLError("Cannot assign requested address")
+
+    monkeypatch.setattr(static_schedule, "download", download)
+    monkeypatch.setattr(static_schedule.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        static_schedule.time, "sleep", lambda seconds: clock.update(now=clock["now"] + seconds)
+    )
+    return clock
+
+
+def test_schedule_download_recovers_from_a_short_connection_problem(monkeypatch):
+    clock = fake_downloads(monkeypatch, failures=2)
+    static_schedule.download_with_retries("unused")
+    assert clock["tries"] == 3
+
+
+def test_schedule_download_still_fails_when_every_try_fails(monkeypatch):
+    clock = fake_downloads(monkeypatch, failures=1000)
+    with pytest.raises(urllib.error.URLError):
+        static_schedule.download_with_retries("unused")
+    assert clock["tries"] > 3
+    assert clock["now"] < 750  # leaves time before the 15 minute Lambda limit

@@ -7,11 +7,13 @@ Spark can read .txt.gz files directly but cannot read inside a zip.
 import csv
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
 import shutil
 import tempfile
+import time
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -20,11 +22,26 @@ from zoneinfo import ZoneInfo
 GTFS_URL = "https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip"
 NEEDED = ["routes", "trips", "stop_times", "calendar", "calendar_dates"]
 MANIFESTS = "static/manifests/"
+RETRY_WAIT = 120  # seconds between tries
+RETRY_WINDOW = 690  # no new try after this, so a late success can still save within 15 minutes
 
 
 def download(path):
     with urllib.request.urlopen(GTFS_URL, timeout=60) as response, open(path, "wb") as out:
         shutil.copyfileobj(response, out)
+
+
+def download_with_retries(path):
+    """Keep trying through short connection problems. Raise the last error if none work."""
+    start = time.monotonic()
+    while True:
+        try:
+            return download(path)
+        except (OSError, http.client.HTTPException) as error:  # includes HTTP errors and timeouts
+            if time.monotonic() - start + RETRY_WAIT > RETRY_WINDOW:
+                raise
+            print(f"Download failed, trying again in {RETRY_WAIT} seconds: {error}")
+            time.sleep(RETRY_WAIT)
 
 
 def latest_sha(s3, bucket):
@@ -76,7 +93,7 @@ def handler(event, context):
 
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "gtfs.zip")
-        download(path)
+        download_with_retries(path)
         now = datetime.now(ZoneInfo("UTC"))
         version = save_if_changed(boto3.client("s3"), os.environ["BUCKET"], path, now)
     return {"new_version": version}

@@ -28,8 +28,8 @@ locals {
     schedule = {
       file        = "static_schedule"
       schedule    = "cron(0 9 * * ? *)" # 09:00 UTC, early morning in Montreal
-      timeout     = 600
-      memory      = 1769 # one full CPU, for compressing the 360 MB stop_times file
+      timeout     = 900                 # the download retries for up to 12 minutes
+      memory      = 1769                # one full CPU, for compressing the 360 MB stop_times file
       environment = {}
     }
     databricks-copy = {
