@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # STM ghost buses
-# MAGIC Loads new files, cleans them and labels finished trips. Schedule this notebook as a job.
+# MAGIC Loads new files, cleans them and labels finished trips. AWS starts it after the daily copy.
 
 # COMMAND ----------
 
@@ -19,13 +19,17 @@ from ghostbuses import pipeline, report
 dbutils.widgets.text("data_path", "/Volumes/workspace/stm/data", "Folder with raw/ and static/")
 dbutils.widgets.text("checkpoint_path", "/Volumes/workspace/stm/checkpoints", "Checkpoints")
 dbutils.widgets.text("schema", "workspace.stm", "Catalog and schema for the tables")
-dbutils.widgets.text("start_date", "", "First service date (blank = last 3 days)")
+dbutils.widgets.text("start_date", "", "First service date (blank = automatic)")
 dbutils.widgets.text("end_date", "", "Last service date (blank = today)")
 dbutils.widgets.dropdown("predictions", "no", ["yes", "no"], "Save arrival predictions")
 
 data_path = dbutils.widgets.get("data_path").rstrip("/")
-start, end = pipeline.date_range(dbutils.widgets.get("start_date"), dbutils.widgets.get("end_date"))
 spark.sql(f"USE {dbutils.widgets.get('schema')}")
+start, end = pipeline.date_range(
+    dbutils.widgets.get("start_date"),
+    dbutils.widgets.get("end_date"),
+    pipeline.last_labelled_date(spark),
+)
 print(f"Service dates {start} to {end}")
 
 # COMMAND ----------

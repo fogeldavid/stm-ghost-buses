@@ -1,4 +1,5 @@
-# Deploys the pipeline to Databricks as a daily job: databricks bundle deploy
+# Deploys the pipeline to Databricks as a job: databricks bundle deploy
+# It has no timer here. The copy Lambda in AWS starts it when new files are in place.
 bundle:
   name: stm-ghost-buses
 
@@ -12,16 +13,20 @@ targets:
     workspace:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}
 
+variables:
+  robot_account:
+    description: Service principal the AWS Lambdas sign in as.
+    lookup:
+      service_principal: stm-ghost-buses-copy
+
 resources:
   jobs:
     pipeline:
       name: stm-ghost-buses
       max_concurrent_runs: 1
-      schedule:
-        # After the copy job, which finishes before 6:30 am all year.
-        quartz_cron_expression: "0 30 6 * * ?"
-        timezone_id: America/Montreal
-        pause_status: UNPAUSED
+      permissions:
+        - service_principal_name: ${var.robot_account}
+          level: CAN_MANAGE_RUN
       email_notifications:
         on_failure: ["${workspace.current_user.userName}"]
       parameters:

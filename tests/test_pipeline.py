@@ -155,3 +155,13 @@ def test_unfinished_trips_are_not_labelled(spark, folder):
     noon = local("2026-12-01 12:45").astimezone(UTC)
     pipeline.run_gold(spark, DAY, DAY, now=noon)
     assert set(labels(spark)) == {"ran", "cancelled", "ghost"}
+
+
+def test_missed_days_are_caught_up(spark, folder):
+    assert pipeline.last_labelled_date(spark) == DAY
+    # A normal day covers three days, the same as before.
+    assert pipeline.date_range(end="2026-12-02", last_labelled=DAY)[0] == date(2026, 11, 30)
+    # After a break it goes back to the day before the last labelled one.
+    assert pipeline.date_range(end="2026-12-09", last_labelled=DAY)[0] == date(2026, 11, 30)
+    assert pipeline.date_range("2026-12-08", "2026-12-09", DAY)[0] == date(2026, 12, 8)
+    assert pipeline.date_range(end="2026-12-09")[0] == date(2026, 12, 7)

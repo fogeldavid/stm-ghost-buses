@@ -11,13 +11,27 @@ DEFAULT_DAYS = 3  # redo recent days, since late trips finish after midnight
 ONE_DAY = timedelta(days=1)
 
 
-def date_range(start=None, end=None):
+def date_range(start=None, end=None, last_labelled=None):
+    """Dates to process. Without a start date, go back far enough to cover missed days."""
     today = datetime.now(ZoneInfo(silver.TIMEZONE)).date()
     end = date.fromisoformat(end) if end else today
-    start = date.fromisoformat(start) if start else end - (DEFAULT_DAYS - 1) * ONE_DAY
+    if start:
+        start = date.fromisoformat(start)
+    else:
+        start = end - (DEFAULT_DAYS - 1) * ONE_DAY
+        if last_labelled:
+            # The last labelled day was not over yet, and late trips from the day before
+            # may not have been either.
+            start = min(start, last_labelled - ONE_DAY)
     if start > end:
         raise ValueError(f"start date {start} is after end date {end}")
     return start, end
+
+
+def last_labelled_date(spark):
+    if not spark.catalog.tableExists("gold_trip_status"):
+        return None
+    return spark.table("gold_trip_status").agg(F.max("service_date")).first()[0]
 
 
 def replace_dates(spark, frame, table, column, start, end):

@@ -37,3 +37,9 @@ variable "databricks_login_parameter" {
   type        = string
   default     = "/stm-ghost-buses/databricks-login"
 }
+
+variable "databricks_job" {
+  description = "Name of the Databricks job that runs the pipeline, as set in databricks.yml."
+  type        = string
+  default     = "stm-ghost-buses"
+}

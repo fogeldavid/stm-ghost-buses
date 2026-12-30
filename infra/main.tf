@@ -34,13 +34,26 @@ locals {
     }
     databricks-copy = {
       file     = "databricks_copy"
-      schedule = "cron(0 10 * * ? *)" # 10:00 UTC, before the 6:30 am pipeline run all year
+      schedule = "cron(0 10 * * ? *)" # 10:00 UTC, then it starts the pipeline
       timeout  = 900
       memory   = 1769
       environment = {
         DATABRICKS_HOST      = var.databricks_host
         DATABRICKS_VOLUME    = var.databricks_volume
         DATABRICKS_PARAMETER = var.databricks_login_parameter
+        DATABRICKS_JOB       = var.databricks_job
+      }
+    }
+    pipeline-check = {
+      file     = "databricks_copy"
+      handler  = "check_handler"
+      schedule = "cron(0 12 * * ? *)" # 12:00 UTC, two hours after the copy
+      timeout  = 300
+      memory   = 256
+      environment = {
+        DATABRICKS_HOST      = var.databricks_host
+        DATABRICKS_PARAMETER = var.databricks_login_parameter
+        DATABRICKS_JOB       = var.databricks_job
       }
     }
   }
@@ -118,6 +131,13 @@ data "aws_iam_policy_document" "schedule" {
   }
 }
 
+data "aws_iam_policy_document" "pipeline_check" {
+  statement {
+    actions   = ["ssm:GetParameter"]
+    resources = ["${local.parameter_arn}${var.databricks_login_parameter}"]
+  }
+}
+
 data "aws_iam_policy_document" "databricks_copy" {
   statement {
     actions   = ["s3:GetObject"]
@@ -138,6 +158,7 @@ resource "aws_iam_role_policy" "data" {
     collector       = data.aws_iam_policy_document.collector.json
     schedule        = data.aws_iam_policy_document.schedule.json
     databricks-copy = data.aws_iam_policy_document.databricks_copy.json
+    pipeline-check  = data.aws_iam_policy_document.pipeline_check.json
   }
   name   = "data-access"
   role   = aws_iam_role.lambda[each.key].id
@@ -179,7 +200,7 @@ resource "aws_lambda_function" "this" {
   role             = aws_iam_role.lambda[each.key].arn
   runtime          = "python3.13"
   architectures    = ["arm64"]
-  handler          = "${each.value.file}.handler"
+  handler          = "${each.value.file}.${try(each.value.handler, "handler")}"
   filename         = data.archive_file.lambda[each.key].output_path
   source_code_hash = data.archive_file.lambda[each.key].output_base64sha256
   timeout          = each.value.timeout
@@ -268,10 +289,25 @@ resource "aws_cloudwatch_metric_alarm" "schedule_errors" {
 
 resource "aws_cloudwatch_metric_alarm" "databricks_copy_errors" {
   alarm_name          = "${local.name}-databricks-copy-errors"
-  alarm_description   = "The daily copy to Databricks failed"
+  alarm_description   = "The daily copy to Databricks failed, or the pipeline could not be started"
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = aws_lambda_function.this["databricks-copy"].function_name }
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "pipeline_check_errors" {
+  alarm_name          = "${local.name}-pipeline-check-errors"
+  alarm_description   = "The Databricks pipeline did not finish this morning"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.this["pipeline-check"].function_name }
   statistic           = "Sum"
   period              = 3600
   evaluation_periods  = 1

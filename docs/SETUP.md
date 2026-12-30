@@ -62,20 +62,21 @@ AWS projects created through the new sign-up refuse requests from outside accoun
    databricks volumes create workspace stm checkpoints MANAGED
    ```
 
-3. Create a service principal (a robot account) for the copy job. Give it `USE CATALOG` on `workspace`, `USE SCHEMA` on `workspace.stm`, and `READ VOLUME` and `WRITE VOLUME` on `workspace.stm.data`. Nothing else.
+3. Create a service principal (a robot account) named `stm-ghost-buses-copy` for the AWS jobs. Give it `USE CATALOG` on `workspace`, `USE SCHEMA` on `workspace.stm`, and `READ VOLUME` and `WRITE VOLUME` on `workspace.stm.data`. Step 5 also lets it start and view the pipeline job. It needs nothing else.
 4. Create an OAuth secret for it and store the login in AWS as `/stm-ghost-buses/databricks-login`, an encrypted SSM parameter holding `{"client_id": "...", "client_secret": "..."}`. The secret expires after two years.
-5. Add `databricks_host = "https://YOUR-WORKSPACE"` to `infra/terraform.tfvars` and run `terraform apply` again.
-6. Run `databricks bundle deploy`. This creates the daily pipeline job, set for 6:30 am Montreal time.
+5. Run `databricks bundle deploy`. This creates the pipeline job.
+6. Add `databricks_host = "https://YOUR-WORKSPACE"` to `infra/terraform.tfvars` and run `terraform apply` again.
+
+Every day at 10:00 UTC (5 am in Montreal in winter), the copy Lambda copies new files and then starts the pipeline. At 12:00 UTC a second Lambda checks that the pipeline finished, and AWS emails you if it did not. The job has no timer in Databricks, because its timer there stopped without an error in December 2026.
 
 To run everything by hand:
 
 ```bash
 aws lambda invoke --region us-east-2 --cli-read-timeout 900 \
   --function-name stm-ghost-buses-databricks-copy /dev/stdout
-databricks bundle run pipeline
 ```
 
-The job looks at the last 3 days. After a longer break, pass the first missing date with `--params start_date=2026-12-22`.
+The job redoes the last 3 days, and goes back further by itself when days were missed. To redo older dates, run `databricks bundle run pipeline --params start_date=2026-12-22`.
 
 Arrival predictions are off by default. They are by far the largest table and v1 does not use them. The raw copies stay in Databricks, so they can be loaded later by setting `predictions` to `yes`.
 

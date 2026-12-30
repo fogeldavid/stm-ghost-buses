@@ -4,7 +4,7 @@ import urllib.error
 
 import databricks_copy
 import pytest
-from databricks_copy import Volume, copy_missing
+from databricks_copy import Pipeline, Volume, copy_missing
 
 from helpers import FolderS3
 
@@ -98,3 +98,47 @@ def test_missing_and_oversized_folders(monkeypatch):
     respond(monkeypatch, json.dumps({"contents": [{"name": "a"}], "next_page_token": "p"}).encode())
     with pytest.raises(RuntimeError, match="more files than one page"):
         volume.names("raw/x")
+
+
+JOB = json.dumps({"jobs": [{"job_id": 7}]}).encode()
+
+
+def test_pipeline_start_is_safe_to_repeat(monkeypatch):
+    requests = respond(monkeypatch, JOB, 503, b'{"run_id": 42}')
+    assert Pipeline("https://host/", "token", "my job").start("request-1") == 42
+    assert requests[0].full_url == "https://host/api/2.2/jobs/list?name=my+job"
+    # Both tries carry the same id, so Databricks starts one run at most.
+    sent = [json.loads(request.data) for request in requests[1:]]
+    assert sent == [{"job_id": 7, "idempotency_token": "request-1"}] * 2
+
+
+def test_a_missing_or_refused_pipeline_is_an_error(monkeypatch):
+    respond(monkeypatch, b"{}")
+    with pytest.raises(RuntimeError, match="found 0"):
+        Pipeline("https://host", "token", "job")
+    respond(monkeypatch, JOB, 403)
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        Pipeline("https://host", "token", "job").start("request-1")
+
+
+@pytest.mark.parametrize(
+    "state, message",
+    [
+        (None, "Found: none"),
+        ({"life_cycle_state": "TERMINATED", "result_state": "FAILED"}, "FAILED"),
+        ({"life_cycle_state": "RUNNING"}, "RUNNING"),
+    ],
+)
+def test_check_fails_unless_a_recent_run_succeeded(monkeypatch, state, message):
+    runs = [] if state is None else [{"run_id": 1, "state": state}]
+    requests = respond(monkeypatch, JOB, json.dumps({"runs": runs}).encode())
+    with pytest.raises(RuntimeError, match=message):
+        Pipeline("https://host", "token", "job").check(now=100_000)
+    assert "start_time_from=89200000" in requests[1].full_url  # 3 hours earlier, in milliseconds
+
+
+def test_check_accepts_a_successful_run(monkeypatch):
+    runs = [{"run_id": 1, "state": {"result_state": "FAILED"}}]
+    runs.append({"run_id": 2, "state": {"result_state": "SUCCESS"}})
+    respond(monkeypatch, JOB, json.dumps({"runs": runs}).encode())
+    assert Pipeline("https://host", "token", "job").check(now=100_000) == 2

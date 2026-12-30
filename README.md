@@ -28,7 +28,7 @@ STM schedule ──────(daily)───────> AWS Lambda ──> 
 
 **Collection.** Two small AWS Lambda functions save the live feeds and any new version of the schedule. Terraform defines all the AWS resources, including email alerts when a step fails.
 
-**Processing.** A daily Lambda copies new files to Databricks. Spark reads only the files it has not seen before and stores them in Delta tables. The bronze tables hold the decoded data, silver holds the cleaned data, and gold holds one label per trip.
+**Processing.** A daily Lambda copies new files to Databricks and starts the pipeline, and another checks that it finished. Spark reads only the files it has not seen before and stores them in Delta tables. The bronze tables hold the decoded data, silver holds the cleaned data, and gold holds one label per trip.
 
 **Quality checks.** Bad rows go to a separate table with the reason. The pipeline also measures how many live trips match the schedule each day, and the report leaves out days below 95%.
 
@@ -58,7 +58,7 @@ lambdas/          collection and the copy to Databricks
 infra/            AWS resources in Terraform
 src/ghostbuses/   decoding, cleaning, labels and report
 databricks/       notebook that runs the pipeline
-databricks.yml    the daily Databricks job
+databricks.yml    the Databricks job
 scripts/          one-time check of the live feeds
 tests/            unit tests and a full local run
 ```

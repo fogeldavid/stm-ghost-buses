@@ -1,8 +1,11 @@
-"""Runs daily: copies files that are in S3 but not yet in the Databricks volume.
+"""Runs daily: copies new files from S3 to a Databricks volume, then starts the pipeline.
 
 Databricks cannot read the bucket directly, because this type of AWS account refuses
 requests from outside accounts. Each run compares both sides, so nothing has to remember
 what was copied, and a failed run is repaired by the next one.
+
+A second Lambda uses check_handler later in the morning. It fails, which sends an email,
+when the pipeline did not finish. A run that never starts sends no email by itself.
 """
 
 import base64
@@ -20,6 +23,26 @@ ATTEMPTS = 4
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 # Manifests go last: the pipeline only uses a schedule version once its manifest exists.
 PREFIXES = ("raw/", "static/tables/", "static/manifests/")
+CHECK_HOURS = 3  # the check runs two hours after the copy
+
+
+def send(method, url, token, body=None, content_type="application/json"):
+    """Make one Databricks request, retrying when the server is busy or unreachable."""
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": content_type}
+    for attempt in range(1, ATTEMPTS + 1):
+        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRY_STATUS or attempt == ATTEMPTS:
+                detail = error.read(300).decode("utf-8", "replace")
+                path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+                raise RuntimeError(f"{method} {path}: HTTP {error.code} {detail}") from None
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == ATTEMPTS:
+                raise
+        time.sleep(2**attempt)
 
 
 class Volume:
@@ -32,23 +55,7 @@ class Volume:
         url = f"{self.host}/api/2.0/fs/{kind}{urllib.parse.quote(f'{self.root}/{path}')}"
         if method == "PUT" and kind == "files":
             url += "?overwrite=true"
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/octet-stream",
-        }
-        for attempt in range(1, ATTEMPTS + 1):
-            request = urllib.request.Request(url, data=body, headers=headers, method=method)
-            try:
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    return response.read()
-            except urllib.error.HTTPError as error:
-                if error.code not in RETRY_STATUS or attempt == ATTEMPTS:
-                    detail = error.read(300).decode("utf-8", "replace")
-                    raise RuntimeError(f"{method} {path}: HTTP {error.code} {detail}") from None
-            except (urllib.error.URLError, TimeoutError):
-                if attempt == ATTEMPTS:
-                    raise
-            time.sleep(2**attempt)
+        return send(method, url, self.token, body, "application/octet-stream")
 
     def names(self, folder):
         """File names in a folder, or None when the folder does not exist."""
@@ -116,7 +123,44 @@ def get_token(host, client_id, client_secret):
         return json.loads(response.read())["access_token"]
 
 
-def handler(event, context):
+class Pipeline:
+    """The Databricks job that cleans the data and labels trips."""
+
+    def __init__(self, host, token, name):
+        self.api, self.token = f"{host.rstrip('/')}/api/2.2/jobs", token
+        query = urllib.parse.urlencode({"name": name})
+        jobs = self._call("GET", f"list?{query}").get("jobs", [])
+        if len(jobs) != 1:
+            raise RuntimeError(f"Expected one Databricks job named {name}, found {len(jobs)}")
+        self.job_id = jobs[0]["job_id"]
+
+    def _call(self, method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        return json.loads(send(method, f"{self.api}/{path}", self.token, data))
+
+    def start(self, request_id):
+        """Start a run. Repeating a request id returns the first run, not a second one."""
+        body = {"job_id": self.job_id, "idempotency_token": request_id}
+        return self._call("POST", "run-now", body)["run_id"]
+
+    def check(self, now):
+        """Return the id of a recent successful run, or raise when there is none."""
+        since = int((now - CHECK_HOURS * 3600) * 1000)
+        query = urllib.parse.urlencode({"job_id": self.job_id, "start_time_from": since})
+        runs = self._call("GET", f"runs/list?{query}").get("runs", [])
+        found = []
+        for run in runs:
+            state = run.get("state", {})
+            if state.get("result_state") == "SUCCESS":
+                return run["run_id"]
+            found.append(state.get("result_state") or state.get("life_cycle_state"))
+        raise RuntimeError(
+            f"No successful pipeline run in the last {CHECK_HOURS} hours. Found: {found or 'none'}"
+        )
+
+
+def sign_in():
+    """Return the workspace address and a token for the robot account."""
     import boto3
 
     parameter = boto3.client("ssm").get_parameter(
@@ -124,6 +168,20 @@ def handler(event, context):
     )
     login = json.loads(parameter["Parameter"]["Value"])
     host = os.environ["DATABRICKS_HOST"]
-    token = get_token(host, login["client_id"], login["client_secret"])
+    return host, get_token(host, login["client_id"], login["client_secret"])
+
+
+def handler(event, context):
+    import boto3
+
+    host, token = sign_in()
     volume = Volume(host, token, os.environ["DATABRICKS_VOLUME"])
-    return copy_missing(boto3.client("s3"), os.environ["BUCKET"], volume)
+    copied = copy_missing(boto3.client("s3"), os.environ["BUCKET"], volume)
+    # AWS keeps the same request id when it retries a failed run.
+    run_id = Pipeline(host, token, os.environ["DATABRICKS_JOB"]).start(context.aws_request_id)
+    return {"copied": copied, "pipeline_run": run_id}
+
+
+def check_handler(event, context):
+    host, token = sign_in()
+    return {"pipeline_run": Pipeline(host, token, os.environ["DATABRICKS_JOB"]).check(time.time())}
