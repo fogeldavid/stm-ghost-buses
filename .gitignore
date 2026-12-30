@@ -24,6 +24,3 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .DS_Store
-
-# Local Claude Code notes
-CLAUDE.md
