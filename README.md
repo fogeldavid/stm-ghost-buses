@@ -1,43 +1,46 @@
 # STM ghost buses
 
-A streaming data pipeline that measures how many scheduled Montreal bus trips never show up. It saves the STM's live bus feeds every minute, compares them with the published schedule, and gives every trip a label.
+A data pipeline that measures how many scheduled Montreal bus trips never show up. It saves the STM's live bus feeds every minute. Once a day, it compares them with the published schedule and gives every trip a label.
 
-**Status:** collecting live data since December 22, 2026. The first report will follow after about four weeks of data.
+**Status:** collecting live data since December 22, 2026. The data so far covers the holidays, so the first report is planned for February 2027, after several normal weeks.
+
+<img src="docs/images/dashboard.png" width="100%" alt="Pipeline health dashboard for December 30, 2026. Files collected, feed downtime and match rate are within their limits. The ghost rate is 6.3%, above its limit of 4.8%, and a chart shows the daily rate since December 23.">
 
 ## What it measures
 
 | Label | Meaning |
 |---|---|
 | Ran | A bus was seen on the trip |
-| Cancelled | The STM marked the trip as cancelled, and had not put it back on the schedule by its start time |
+| Cancelled | No bus was seen, and the STM cancelled the trip |
+| Cancelled late | A cancelled trip that the STM only cancelled after it was due to start. Included in the cancelled total |
 | Ghost | No bus was seen, and the trip was still on the schedule |
-| Unknown | No bus was seen, but the live feed was down for at least half of the trip, so nobody can say |
+| Unknown | No bus was seen for a trip, but the live feed was down for at least half of the trip |
 
 A normal weekday has about 17,000 scheduled bus trips. The report will rank routes by ghost rate and compare hours of the day, weekdays and weekends.
 
 ## How it works
 
-```
-STM live feeds ──(every minute)──> AWS Lambda ──> S3
-STM schedule ──────(daily)───────> AWS Lambda ──> S3
-                                                   │
-                                      (daily copy, AWS Lambda)
-                                                   ▼
-                        Databricks: bronze ──> silver ──> gold ──> report
-```
+<img src="docs/images/architecture.svg" width="100%" alt="Architecture diagram. AWS Lambda saves the STM feeds and schedule to S3. A daily Lambda copies them to Databricks, which cleans the data, labels each trip, checks the result and updates a dashboard. A last Lambda checks the run, and AWS sends an email if a step fails.">
 
-**Collection.** Two small AWS Lambda functions save the live feeds and any new version of the schedule. Terraform defines all the AWS resources, including email alerts when a step fails.
+**Collection:** Two small AWS Lambda functions save the live feeds and any new version of the schedule. Terraform defines all the AWS resources, including the email alerts.
 
-**Processing.** A daily Lambda copies new files to Databricks and starts the pipeline, and another checks that it finished. Spark reads only the files it has not seen before and stores them in Delta tables. The bronze tables hold the decoded data, silver holds the cleaned data, and gold holds one label per trip.
+**Processing:** A daily Lambda copies new files to Databricks and starts the pipeline. Spark reads only the files it has not seen before and stores them in Delta tables. Bronze tables hold the decoded data, silver holds the cleaned data, and gold holds one label per trip.
 
-**Quality checks.** Bad rows go to a separate table with the reason. The pipeline also measures how many live trips match the schedule each day, and the report leaves out days below 99%. After each run, a separate check fails the job and sends an email if files are old, missing or unreadable, or if too few trips match.
+**Quality checks:** Bad rows go to a separate table with the reason. After each run, a data check fails the job and sends an email if files are old, missing or unreadable, or if fewer than 99% of live trips match the schedule. Two hours after the copy, another Lambda confirms that the run and the data check succeeded.
+
+## Monitoring
+
+A Databricks dashboard shows if the last full day can be trusted. The main numbers have limits and turn red when they go past them. The daily table makes it easy to spot a bad day.
+
+<img src="docs/images/dashboard_table.png" width="100%" alt="Table with one row per day from December 23 to 30, 2026: scheduled trips, trips per label, ghost rate, match rate, files collected and downtime.">
 
 ## What was hard
 
-- A missing bus and a missing file look the same. The pipeline tracks gaps in the feed. If a gap hides at least half of a trip and no bus is seen, the trip is labelled "unknown" instead of ghost.
-- Sometimes the feed freezes and repeats old data. On the first night it froze for 15 minutes. The pipeline checks the STM's own timestamps, so it counts that as a gap too.
-- The schedule changes during the year. Each day is compared with the version that was published at the time.
-- Late-night trips run past midnight, and the schedule writes 1:10 am as 25:10. Tests cover this, holidays and clock changes.
+- **A missing bus and a missing file look the same.** The pipeline tracks gaps in the feed. If a gap hides at least half of a trip and no bus is seen, the trip is "unknown" instead of a ghost.
+- **The feed can freeze and repeat old data.** On the first night it froze for 15 minutes. The pipeline checks the STM's own timestamps, so it counts that as a gap too.
+- **A cancelled trip can come back.** The STM sometimes cancels a trip and then puts it back on the schedule. The pipeline uses the status at the start time, so those trips can still count as ghosts.
+- **A job that never starts sends no error.** The Databricks timer stopped without a warning in December 2026. AWS now starts the job, and a separate check sends an email if it did not finish.
+- **Bus schedules are awkward.** They change during the year, and 1:10 am is written as 25:10. Each day is compared with the version published at the time, and tests cover late nights, holidays and clock changes.
 
 ## Getting started
 
@@ -59,6 +62,7 @@ infra/            AWS resources in Terraform
 src/ghostbuses/   decoding, cleaning, labels and report
 databricks/       notebooks that run and check the pipeline, and its dashboard
 databricks.yml    the Databricks job and dashboard
+docs/             setup guide and images
 scripts/          one-time check of the live feeds
 tests/            unit tests and a full local run
 ```
