@@ -4,6 +4,7 @@ from pyspark.sql import functions as F
 
 BEFORE_START = "INTERVAL 10 MINUTES"
 AFTER_END = "INTERVAL 30 MINUTES"
+MAX_HIDDEN = 0.5  # of the scheduled trip time. With less hidden, a bus would have been seen.
 
 # Extra trips are not meant to be in the schedule, so they are not a matching failure.
 EXTRA_TRIPS = ("ADDED", "UNSCHEDULED", "NEW", "REPLACEMENT", "DUPLICATED")
@@ -41,6 +42,44 @@ def cancelled_trips(trips, trip_updates):
     )
 
 
+def hidden_trips(trips, outages):
+    """Trips where too much was hidden to tell a missing bus from a missing feed.
+
+    Either bus positions were down for half of the scheduled time, or trip updates were
+    down from the start until the end of the watch, so a cancellation could not be seen.
+    The scheduled time is used because the extra watching time would hide the fact that a
+    short trip was missed completely.
+    """
+    keys = ["service_date", "trip_id"]
+    seconds = F.unix_timestamp
+    overlap = seconds(F.least("outage_end", "end_ts")) - seconds(
+        F.greatest("outage_start", "start_ts")
+    )
+    positions = F.col("feed") == "vehicle_positions"
+    no_status = (
+        (F.col("feed") == "trip_updates")
+        & (F.col("outage_start") <= F.col("start_ts"))
+        & (F.col("outage_end") >= F.col("window_end"))
+    )
+    overlaps = (F.col("outage_start") < F.col("window_end")) & (
+        F.col("outage_end") > F.col("start_ts")
+    )
+    return (
+        trips.select(*keys, "start_ts", "end_ts", "window_end")
+        .join(F.broadcast(outages), overlaps)
+        .groupBy(*keys, "start_ts", "end_ts")
+        .agg(
+            F.sum(F.when(positions, F.greatest(overlap, F.lit(0))).otherwise(0)).alias("hidden"),
+            F.max(no_status).alias("no_status"),
+        )
+        .where(
+            (F.col("hidden") >= MAX_HIDDEN * (seconds("end_ts") - seconds("start_ts")))
+            | F.col("no_status")
+        )
+        .select(*keys, F.lit(True).alias("had_outage"))
+    )
+
+
 def label_trips(schedule, vehicles, trip_updates, outages, now):
     """Label trips whose full window is over. Later trips are left out until they finish.
 
@@ -68,15 +107,7 @@ def label_trips(schedule, vehicles, trip_updates, outages, now):
         )
     )
     cancelled = cancelled_trips(trips, trip_updates)
-    overlaps = (F.col("outage_start") < F.col("window_end")) & (
-        F.col("outage_end") > F.col("window_start")
-    )
-    affected = (
-        windows.join(F.broadcast(outages), overlaps)
-        .select(keys)
-        .distinct()
-        .withColumn("had_outage", F.lit(True))
-    )
+    hidden = hidden_trips(trips, outages)
     label = (
         F.when(F.col("sightings") > 0, "ran")
         .when(F.col("was_cancelled"), "cancelled")
@@ -87,7 +118,7 @@ def label_trips(schedule, vehicles, trip_updates, outages, now):
         trips.drop("window_start", "window_end")
         .join(sightings, keys, "left")
         .join(cancelled, keys, "left")
-        .join(affected, keys, "left")
+        .join(hidden, keys, "left")
         .withColumn("label", label)
         .fillna(0, ["sightings"])
         .fillna(False, ["was_cancelled", "cancelled_late", "had_outage"])

@@ -11,7 +11,7 @@ A streaming data pipeline that measures how many scheduled Montreal bus trips ne
 | Ran | A bus was seen on the trip |
 | Cancelled | The STM marked the trip as cancelled, and had not put it back on the schedule by its start time |
 | Ghost | No bus was seen, and the trip was still on the schedule |
-| Unknown | The live feed was down, so nobody can say |
+| Unknown | No bus was seen, but the live feed was down for at least half of the trip, so nobody can say |
 
 A normal weekday has about 17,000 scheduled bus trips. The report will rank routes by ghost rate and compare hours of the day, weekdays and weekends.
 
@@ -34,7 +34,7 @@ STM schedule ──────(daily)───────> AWS Lambda ──> 
 
 ## What was hard
 
-- A missing bus and a missing file look the same. The pipeline tracks gaps in the feed and labels those trips "unknown" instead of counting them as ghosts.
+- A missing bus and a missing file look the same. The pipeline tracks gaps in the feed. If a gap hides at least half of a trip and no bus is seen, the trip is labelled "unknown" instead of ghost.
 - Sometimes the feed freezes and repeats old data. On the first night it froze for 15 minutes. The pipeline checks the STM's own timestamps, so it counts that as a gap too.
 - The schedule changes during the year. Each day is compared with the version that was published at the time.
 - Late-night trips run past midnight, and the schedule writes 1:10 am as 25:10. Tests cover this, holidays and clock changes.
