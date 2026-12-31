@@ -3,7 +3,7 @@
 from pyspark.sql import functions as F
 
 # Below this, unmatched trip ids could be creating fake ghosts, so the day is left out.
-MIN_MATCH_RATE = 0.95
+MIN_MATCH_RATE = 0.99
 
 
 def summarize(trips, *columns):

@@ -30,7 +30,7 @@ STM schedule ──────(daily)───────> AWS Lambda ──> 
 
 **Processing.** A daily Lambda copies new files to Databricks and starts the pipeline, and another checks that it finished. Spark reads only the files it has not seen before and stores them in Delta tables. The bronze tables hold the decoded data, silver holds the cleaned data, and gold holds one label per trip.
 
-**Quality checks.** Bad rows go to a separate table with the reason. The pipeline also measures how many live trips match the schedule each day, and the report leaves out days below 95%.
+**Quality checks.** Bad rows go to a separate table with the reason. The pipeline also measures how many live trips match the schedule each day, and the report leaves out days below 99%. After each run, a separate check fails the job and sends an email if files are old, missing or unreadable, or if too few trips match.
 
 ## What was hard
 
@@ -57,7 +57,7 @@ The tests run the whole pipeline locally and need no accounts or keys. To collec
 lambdas/          collection and the copy to Databricks
 infra/            AWS resources in Terraform
 src/ghostbuses/   decoding, cleaning, labels and report
-databricks/       notebook that runs the pipeline
+databricks/       notebooks that run and check the pipeline
 databricks.yml    the Databricks job
 scripts/          one-time check of the live feeds
 tests/            unit tests and a full local run

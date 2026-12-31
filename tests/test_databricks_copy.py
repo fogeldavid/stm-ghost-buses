@@ -137,8 +137,24 @@ def test_check_fails_unless_a_recent_run_succeeded(monkeypatch, state, message):
     assert "start_time_from=89200000" in requests[1].full_url  # 3 hours earlier, in milliseconds
 
 
+def steps(**results):
+    return [{"task_key": key, "state": {"result_state": value}} for key, value in results.items()]
+
+
 def test_check_accepts_a_successful_run(monkeypatch):
+    success = {"result_state": "SUCCESS"}
+    done = steps(run="SUCCESS", check_data="SUCCESS", refresh_dashboard="SUCCESS")
     runs = [{"run_id": 1, "state": {"result_state": "FAILED"}}]
-    runs.append({"run_id": 2, "state": {"result_state": "SUCCESS"}})
-    respond(monkeypatch, JOB, json.dumps({"runs": runs}).encode())
+    runs.append({"run_id": 2, "state": success, "tasks": done})
+    requests = respond(monkeypatch, JOB, json.dumps({"runs": runs}).encode())
     assert Pipeline("https://host", "token", "job").check(now=100_000) == 2
+    assert "expand_tasks=true" in requests[1].full_url
+
+
+def test_check_ignores_a_dashboard_refresh(monkeypatch):
+    """Databricks calls a run of one step a success, even when the pipeline step was left out."""
+    tasks = steps(run="DISABLED", check_data="DISABLED", refresh_dashboard="SUCCESS")
+    runs = [{"run_id": 1, "state": {"result_state": "SUCCESS"}, "tasks": tasks}]
+    respond(monkeypatch, JOB, json.dumps({"runs": runs}).encode())
+    with pytest.raises(RuntimeError, match="PARTIAL"):
+        Pipeline("https://host", "token", "job").check(now=100_000)

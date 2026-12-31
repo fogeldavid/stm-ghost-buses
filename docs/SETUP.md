@@ -76,6 +76,8 @@ aws lambda invoke --region us-east-2 --cli-read-timeout 900 \
   --function-name stm-ghost-buses-databricks-copy /dev/stdout
 ```
 
+After each run, `databricks/check_data.py` checks the last full day and fails the job if the data looks wrong. The limits are at the top of `src/ghostbuses/checks.py`.
+
 The job redoes the last 3 days, and goes back further by itself when days were missed. To redo older dates, run `databricks bundle run pipeline --params start_date=2026-12-22`.
 
 Arrival predictions are off by default. They are by far the largest table and v1 does not use them. The raw copies stay in Databricks, so they can be loaded later by setting `predictions` to `yes`.
@@ -85,7 +87,7 @@ Arrival predictions are off by default. They are by far the largest table and v1
 After the first full day:
 
 ```sql
--- Should be close to 1. Days under 0.95 are left out of the report.
+-- Should be close to 1. Days under 0.99 are left out of the report.
 SELECT * FROM workspace.stm.gold_match_rate ORDER BY feed_date;
 
 -- Collection gaps. Two rows per feed mark the time before the first and after the last file.

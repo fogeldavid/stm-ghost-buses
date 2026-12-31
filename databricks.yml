@@ -37,3 +37,9 @@ resources:
           timeout_seconds: 7200
           notebook_task:
             notebook_path: databricks/run_pipeline.py
+        # A run can succeed with bad data. This step fails instead, which sends the email.
+        - task_key: check_data
+          depends_on: [{ task_key: run }]
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: databricks/check_data.py

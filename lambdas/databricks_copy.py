@@ -24,6 +24,7 @@ RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 # Manifests go last: the pipeline only uses a schedule version once its manifest exists.
 PREFIXES = ("raw/", "static/tables/", "static/manifests/")
 CHECK_HOURS = 3  # the check runs two hours after the copy
+STEPS = ("run", "check_data")  # tasks in databricks.yml that must succeed
 
 
 def send(method, url, token, body=None, content_type="application/json"):
@@ -146,14 +147,22 @@ class Pipeline:
     def check(self, now):
         """Return the id of a recent successful run, or raise when there is none."""
         since = int((now - CHECK_HOURS * 3600) * 1000)
-        query = urllib.parse.urlencode({"job_id": self.job_id, "start_time_from": since})
+        query = urllib.parse.urlencode(
+            {"job_id": self.job_id, "start_time_from": since, "expand_tasks": "true"}
+        )
         runs = self._call("GET", f"runs/list?{query}").get("runs", [])
         found = []
         for run in runs:
             state = run.get("state", {})
-            if state.get("result_state") == "SUCCESS":
+            result = state.get("result_state") or state.get("life_cycle_state")
+            steps = {
+                task["task_key"]: task.get("state", {}).get("result_state")
+                for task in run.get("tasks", [])
+            }
+            if result == "SUCCESS" and all(steps.get(step) == "SUCCESS" for step in STEPS):
                 return run["run_id"]
-            found.append(state.get("result_state") or state.get("life_cycle_state"))
+            # A run of the dashboard step alone succeeds without touching the data.
+            found.append("PARTIAL" if result == "SUCCESS" else result)
         raise RuntimeError(
             f"No successful pipeline run in the last {CHECK_HOURS} hours. Found: {found or 'none'}"
         )
