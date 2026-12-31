@@ -18,6 +18,10 @@ variables:
     description: Service principal the AWS Lambdas sign in as.
     lookup:
       service_principal: stm-ghost-buses-copy
+  warehouse:
+    description: SQL warehouse that runs the dashboard's queries.
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 resources:
   jobs:
@@ -43,3 +47,18 @@ resources:
           timeout_seconds: 1200
           notebook_task:
             notebook_path: databricks/check_data.py
+        # Opening the dashboard can show saved results, so rerun its queries on the new labels.
+        - task_key: refresh_dashboard
+          depends_on: [{ task_key: run }]
+          timeout_seconds: 1200
+          dashboard_task:
+            dashboard_id: ${resources.dashboards.pipeline_health.id}
+            warehouse_id: ${var.warehouse}
+
+  dashboards:
+    pipeline_health:
+      display_name: STM ghost buses, pipeline health
+      file_path: databricks/dashboard/pipeline_health.lvdash.json
+      warehouse_id: ${var.warehouse}
+      dataset_catalog: workspace
+      dataset_schema: stm

@@ -1,0 +1,1118 @@
+{
+  "datasets": [
+    {
+      "name": "daily_health",
+      "displayName": "Daily health",
+      "queryLines": [
+        "-- One row per finished day: what was collected, how well it matched, how trips were labelled.\n",
+        "WITH files AS (\n",
+        "  SELECT\n",
+        "    to_date(from_utc_timestamp(fetched_ts, 'America/Montreal')) AS day,\n",
+        "    -- The worse of the two feeds, so that a good one can't hide a bad one.\n",
+        "    least(\n",
+        "      count_if(feed = 'vehicle_positions' AND error IS NULL),\n",
+        "      count_if(feed = 'trip_updates' AND error IS NULL)\n",
+        "    ) AS readable\n",
+        "  FROM bronze_feed_snapshots\n",
+        "  GROUP BY 1\n",
+        "),\n",
+        "labels AS (\n",
+        "  SELECT\n",
+        "    service_date AS day,\n",
+        "    count(*) AS scheduled,\n",
+        "    count_if(label = 'ran') AS ran,\n",
+        "    count_if(label = 'cancelled') AS cancelled,\n",
+        "    count_if(label = 'ghost') AS ghost,\n",
+        "    count_if(label = 'unknown') AS unknown,\n",
+        "    100 * count_if(label = 'ghost') / nullif(count_if(label != 'unknown'), 0) AS ghost_pct\n",
+        "  FROM gold_trip_status\n",
+        "  GROUP BY 1\n",
+        "),\n",
+        "downtime AS (\n",
+        "  SELECT day, max(minutes) AS minutes_down\n",
+        "  FROM (\n",
+        "    SELECT\n",
+        "      day,\n",
+        "      feed,\n",
+        "      sum(unix_timestamp(least(\n",
+        "        outage_end, to_utc_timestamp(date_add(day, 1), 'America/Montreal')\n",
+        "      )) - unix_timestamp(greatest(\n",
+        "        outage_start, to_utc_timestamp(day, 'America/Montreal')\n",
+        "      ))) / 60 AS minutes\n",
+        "    FROM files JOIN silver_feed_outages\n",
+        "      ON outage_start < to_utc_timestamp(date_add(day, 1), 'America/Montreal')\n",
+        "      AND outage_end > to_utc_timestamp(day, 'America/Montreal')\n",
+        "    GROUP BY 1, 2\n",
+        "  )\n",
+        "  GROUP BY 1\n",
+        ")\n",
+        "SELECT\n",
+        "  files.day,\n",
+        "  -- One file per minute. Days when the clocks change have 23 or 25 hours.\n",
+        "  round(100 * readable / ((\n",
+        "    unix_timestamp(to_utc_timestamp(date_add(files.day, 1), 'America/Montreal'))\n",
+        "    - unix_timestamp(to_utc_timestamp(files.day, 'America/Montreal'))\n",
+        "  ) / 60), 2) AS files_pct,\n",
+        "  CAST(round(coalesce(minutes_down, 0)) AS INT) AS minutes_down,\n",
+        "  round(100 * match_rate, 2) AS match_pct,\n",
+        "  scheduled,\n",
+        "  ran,\n",
+        "  cancelled,\n",
+        "  ghost,\n",
+        "  unknown,\n",
+        "  round(ghost_pct, 2) AS ghost_pct,\n",
+        "  -- The same rule as the chart: over 1.5 times the average of up to 14 days before.\n",
+        "  CASE\n",
+        "    WHEN ghost_pct > 1.5 * avg(ghost_pct) OVER (\n",
+        "      ORDER BY files.day ROWS BETWEEN 14 PRECEDING AND 1 PRECEDING\n",
+        "    ) THEN 'High'\n",
+        "    ELSE 'Usual'\n",
+        "  END AS ghost_level\n",
+        "FROM files\n",
+        "LEFT JOIN labels ON labels.day = files.day\n",
+        "LEFT JOIN downtime ON downtime.day = files.day\n",
+        "LEFT JOIN gold_match_rate ON feed_date = files.day\n",
+        "-- The first and last day are only partly collected.\n",
+        "WHERE files.day > (SELECT min(day) FROM files) AND files.day < (SELECT max(day) FROM files)\n",
+        "ORDER BY files.day DESC\n"
+      ]
+    },
+    {
+      "name": "ghost_rate",
+      "displayName": "Ghost rate",
+      "queryLines": [
+        "-- Ghost rate for the last 30 finished days. \"High\" is more than 1.5 times the average of up to 14 days before.\n",
+        "WITH days AS (\n",
+        "  SELECT DISTINCT to_date(from_utc_timestamp(fetched_ts, 'America/Montreal')) AS day\n",
+        "  FROM bronze_feed_snapshots\n",
+        "),\n",
+        "rates AS (\n",
+        "  SELECT\n",
+        "    service_date AS day,\n",
+        "    100 * count_if(label = 'ghost') / nullif(count_if(label != 'unknown'), 0) AS pct\n",
+        "  FROM gold_trip_status\n",
+        "  WHERE service_date > (SELECT min(day) FROM days) AND service_date < (SELECT max(day) FROM days)\n",
+        "  GROUP BY 1\n",
+        "),\n",
+        "compared AS (\n",
+        "  SELECT day, pct, avg(pct) OVER (ORDER BY day ROWS BETWEEN 14 PRECEDING AND 1 PRECEDING) AS usual\n",
+        "  FROM rates\n",
+        ")\n",
+        "SELECT\n",
+        "  day,\n",
+        "  CASE WHEN pct > 1.5 * usual THEN 'High' ELSE 'Usual' END AS level,\n",
+        "  round(pct / 100, 4) AS ghost_share\n",
+        "FROM compared\n",
+        "WHERE day > (SELECT date_sub(max(day), 30) FROM compared)\n",
+        "ORDER BY day\n"
+      ]
+    },
+    {
+      "name": "status",
+      "displayName": "Status",
+      "queryLines": [
+        "-- One row for the tiles at the top. \"Finished\" means the last full day of collection.\n",
+        "WITH latest AS (\n",
+        "  SELECT\n",
+        "    max(fetched_ts) AS last_file,\n",
+        "    date_sub(to_date(from_utc_timestamp(max(fetched_ts), 'America/Montreal')), 1) AS finished_day\n",
+        "  FROM bronze_feed_snapshots\n",
+        "),\n",
+        "files AS (\n",
+        "  -- One file per minute. Days when the clocks change have 23 or 25 hours.\n",
+        "  SELECT min(readable) / ((\n",
+        "    unix_timestamp(to_utc_timestamp(date_add(max(finished_day), 1), 'America/Montreal'))\n",
+        "    - unix_timestamp(to_utc_timestamp(max(finished_day), 'America/Montreal'))\n",
+        "  ) / 60) AS files_share\n",
+        "  FROM (\n",
+        "    SELECT\n",
+        "      feed,\n",
+        "      finished_day,\n",
+        "      count_if(\n",
+        "        error IS NULL\n",
+        "        AND to_date(from_utc_timestamp(fetched_ts, 'America/Montreal')) = finished_day\n",
+        "      ) AS readable\n",
+        "    FROM bronze_feed_snapshots CROSS JOIN latest\n",
+        "    GROUP BY 1, 2\n",
+        "  )\n",
+        "),\n",
+        "rates AS (\n",
+        "  SELECT\n",
+        "    service_date,\n",
+        "    100 * count_if(label = 'ghost') / nullif(count_if(label != 'unknown'), 0) AS ghost_pct\n",
+        "  FROM gold_trip_status\n",
+        "  -- The first day of collection is only partly covered.\n",
+        "  WHERE service_date > (\n",
+        "    SELECT to_date(from_utc_timestamp(min(fetched_ts), 'America/Montreal'))\n",
+        "    FROM bronze_feed_snapshots\n",
+        "  )\n",
+        "  GROUP BY 1\n",
+        "),\n",
+        "trips AS (\n",
+        "  SELECT\n",
+        "    max(CASE WHEN service_date = finished_day THEN ghost_pct END) AS ghost_pct,\n",
+        "    avg(CASE WHEN service_date < finished_day THEN ghost_pct END) AS usual_pct\n",
+        "  FROM rates CROSS JOIN latest\n",
+        "  WHERE service_date BETWEEN date_sub(finished_day, 14) AND finished_day\n",
+        "),\n",
+        "outages AS (\n",
+        "  SELECT coalesce(max(minutes), 0) AS minutes_down\n",
+        "  FROM (\n",
+        "    SELECT\n",
+        "      feed,\n",
+        "      sum(unix_timestamp(least(\n",
+        "        outage_end, to_utc_timestamp(date_add(finished_day, 1), 'America/Montreal')\n",
+        "      )) - unix_timestamp(greatest(\n",
+        "        outage_start, to_utc_timestamp(finished_day, 'America/Montreal')\n",
+        "      ))) / 60 AS minutes\n",
+        "    FROM silver_feed_outages JOIN latest\n",
+        "      ON outage_start < to_utc_timestamp(date_add(finished_day, 1), 'America/Montreal')\n",
+        "      AND outage_end > to_utc_timestamp(finished_day, 'America/Montreal')\n",
+        "    GROUP BY feed\n",
+        "  )\n",
+        "),\n",
+        "matching AS (\n",
+        "  SELECT round(100 * max(match_rate), 2) AS match_pct\n",
+        "  FROM gold_match_rate\n",
+        "  WHERE feed_date = (SELECT finished_day FROM latest)\n",
+        ")\n",
+        "SELECT\n",
+        "  date_format(finished_day, 'EEE, MMM d') AS day_shown,\n",
+        "  date_format(from_utc_timestamp(last_file, 'America/Montreal'), 'MMM d, h:mm a') AS last_file,\n",
+        "  -- Each value is next to its limit, which decides if the tile is red or green.\n",
+        "  -- The first three limits match src/ghostbuses/checks.py.\n",
+        "  round(files_share, 4) AS files_share,\n",
+        "  0.95 AS files_limit,\n",
+        "  CAST(round(minutes_down) AS INT) AS minutes_down,\n",
+        "  72 AS downtime_limit,\n",
+        "  match_pct / 100 AS match_share,\n",
+        "  0.99 AS match_limit,\n",
+        "  round(ghost_pct / 100, 4) AS ghost_share,\n",
+        "  round(1.5 * usual_pct / 100, 4) AS ghost_limit\n",
+        "FROM latest CROSS JOIN files CROSS JOIN trips CROSS JOIN outages CROSS JOIN matching\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "health",
+      "displayName": "Pipeline health",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "intro",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Is the pipeline collecting, matching and labelling as it should? Days are in Eastern Time (ET), and only finished days are shown.**"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "day_shown",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "status",
+                  "fields": [
+                    {
+                      "name": "day_shown",
+                      "expression": "`day_shown`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "day_shown",
+                  "displayName": "Day shown",
+                  "style": {
+                    "bold": true,
+                    "fontSize": 26
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Day shown",
+                "showDescription": true,
+                "description": "Last full day collected"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "files_share",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "status",
+                  "fields": [
+                    {
+                      "name": "files_share",
+                      "expression": "`files_share`"
+                    },
+                    {
+                      "name": "files_limit",
+                      "expression": "`files_limit`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "files_share",
+                  "displayName": "Files collected",
+                  "style": {
+                    "bold": true,
+                    "fontSize": 26,
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">="
+                        },
+                        "color": "#008a17"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<"
+                        },
+                        "color": "#d03b3b"
+                      }
+                    ]
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "target": {
+                  "fieldName": "files_limit",
+                  "displayName": "Limit",
+                  "formatTemplate": "Minimum {{ @formatted }}",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Files collected",
+                "showDescription": true,
+                "description": "Share of expected files"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 1,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "minutes_down",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "status",
+                  "fields": [
+                    {
+                      "name": "minutes_down",
+                      "expression": "`minutes_down`"
+                    },
+                    {
+                      "name": "downtime_limit",
+                      "expression": "`downtime_limit`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "minutes_down",
+                  "displayName": "Feed downtime",
+                  "style": {
+                    "bold": true,
+                    "fontSize": 26,
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": "<="
+                        },
+                        "color": "#008a17"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">"
+                        },
+                        "color": "#d03b3b"
+                      }
+                    ]
+                  },
+                  "formatTemplate": "{{ @formatted }} min"
+                },
+                "target": {
+                  "fieldName": "downtime_limit",
+                  "displayName": "Limit",
+                  "formatTemplate": "Maximum {{ @formatted }} min"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Feed downtime",
+                "showDescription": true,
+                "description": "Time without live data"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 1,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "match_share",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "status",
+                  "fields": [
+                    {
+                      "name": "match_share",
+                      "expression": "`match_share`"
+                    },
+                    {
+                      "name": "match_limit",
+                      "expression": "`match_limit`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "match_share",
+                  "displayName": "Match rate",
+                  "style": {
+                    "bold": true,
+                    "fontSize": 26,
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": ">="
+                        },
+                        "color": "#008a17"
+                      },
+                      {
+                        "condition": {
+                          "operator": "<"
+                        },
+                        "color": "#d03b3b"
+                      }
+                    ]
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "target": {
+                  "fieldName": "match_limit",
+                  "displayName": "Limit",
+                  "formatTemplate": "Minimum {{ @formatted }}",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Match rate",
+                "showDescription": true,
+                "description": "Live trips in the schedule"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 1,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ghost_share",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "status",
+                  "fields": [
+                    {
+                      "name": "ghost_share",
+                      "expression": "`ghost_share`"
+                    },
+                    {
+                      "name": "ghost_limit",
+                      "expression": "`ghost_limit`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "ghost_share",
+                  "displayName": "Ghost rate",
+                  "style": {
+                    "bold": true,
+                    "fontSize": 26,
+                    "rules": [
+                      {
+                        "condition": {
+                          "operator": "<="
+                        },
+                        "color": "#008a17"
+                      },
+                      {
+                        "condition": {
+                          "operator": ">"
+                        },
+                        "color": "#d03b3b"
+                      }
+                    ]
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "target": {
+                  "fieldName": "ghost_limit",
+                  "displayName": "Limit",
+                  "formatTemplate": "Maximum {{ @formatted }}",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Ghost rate",
+                "showDescription": true,
+                "description": "Trips with no bus seen"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 1,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "last_file",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "status",
+                  "fields": [
+                    {
+                      "name": "last_file",
+                      "expression": "`last_file`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "last_file",
+                  "displayName": "Last file (ET)",
+                  "style": {
+                    "bold": true,
+                    "fontSize": 17
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Last file (ET)",
+                "showDescription": true,
+                "description": "Newest file collected"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 1,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ghost_rate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ghost_rate",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    },
+                    {
+                      "name": "ghost_share",
+                      "expression": "`ghost_share`"
+                    },
+                    {
+                      "name": "level",
+                      "expression": "`level`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "day",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  },
+                  "displayName": "Day"
+                },
+                "y": {
+                  "fieldName": "ghost_share",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Share of trips"
+                },
+                "label": {
+                  "show": true
+                },
+                "color": {
+                  "fieldName": "level",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Usual",
+                        "color": "#257de0"
+                      },
+                      {
+                        "value": "High",
+                        "color": "#d03b3b"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "position": "bottom",
+                    "hideTitle": true
+                  },
+                  "displayName": "Level"
+                }
+              },
+              "mark": {
+                "layout": "stack"
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Ghost rate by day, last 30 days",
+                "showDescription": true,
+                "description": "Share of scheduled trips where no bus was seen. Red days are more than 1.5 times the recent average, which is the average of up to 14 days before that day."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "daily",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily_health",
+                  "fields": [
+                    {
+                      "name": "day",
+                      "expression": "`day`"
+                    },
+                    {
+                      "name": "scheduled",
+                      "expression": "`scheduled`"
+                    },
+                    {
+                      "name": "ran",
+                      "expression": "`ran`"
+                    },
+                    {
+                      "name": "ghost",
+                      "expression": "`ghost`"
+                    },
+                    {
+                      "name": "cancelled",
+                      "expression": "`cancelled`"
+                    },
+                    {
+                      "name": "unknown",
+                      "expression": "`unknown`"
+                    },
+                    {
+                      "name": "ghost_pct",
+                      "expression": "`ghost_pct`"
+                    },
+                    {
+                      "name": "match_pct",
+                      "expression": "`match_pct`"
+                    },
+                    {
+                      "name": "files_pct",
+                      "expression": "`files_pct`"
+                    },
+                    {
+                      "name": "minutes_down",
+                      "expression": "`minutes_down`"
+                    },
+                    {
+                      "name": "ghost_level",
+                      "expression": "`ghost_level`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "type": "date",
+                    "displayAs": "datetime",
+                    "dateTimeFormat": "ddd, MMM D",
+                    "fieldName": "day",
+                    "displayName": "Day",
+                    "title": "Day",
+                    "order": 0,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0,0",
+                    "fieldName": "scheduled",
+                    "displayName": "Scheduled trips",
+                    "title": "Scheduled trips",
+                    "order": 1,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0,0",
+                    "fieldName": "ran",
+                    "displayName": "Ran",
+                    "title": "Ran",
+                    "order": 2,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0,0",
+                    "fieldName": "ghost",
+                    "displayName": "Ghost",
+                    "title": "Ghost",
+                    "order": 3,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0,0",
+                    "fieldName": "cancelled",
+                    "displayName": "Cancelled",
+                    "title": "Cancelled",
+                    "order": 4,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0,0",
+                    "fieldName": "unknown",
+                    "displayName": "Unknown",
+                    "title": "Unknown",
+                    "order": 5,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0.00",
+                    "cellFormat": {
+                      "default": {
+                        "foregroundColor": null
+                      },
+                      "rules": [
+                        {
+                          "if": {
+                            "column": "ghost_level",
+                            "fn": "=",
+                            "literal": "High"
+                          },
+                          "value": {
+                            "foregroundColor": "#d03b3b"
+                          }
+                        }
+                      ]
+                    },
+                    "fieldName": "ghost_pct",
+                    "displayName": "Ghost rate (%)",
+                    "title": "Ghost rate (%)",
+                    "order": 6,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0.00",
+                    "cellFormat": {
+                      "default": {
+                        "foregroundColor": null
+                      },
+                      "rules": [
+                        {
+                          "if": {
+                            "column": "match_pct",
+                            "fn": "<",
+                            "literal": "99"
+                          },
+                          "value": {
+                            "foregroundColor": "#d03b3b"
+                          }
+                        }
+                      ]
+                    },
+                    "fieldName": "match_pct",
+                    "displayName": "Match rate (%)",
+                    "title": "Match rate (%)",
+                    "order": 7,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0.00",
+                    "cellFormat": {
+                      "default": {
+                        "foregroundColor": null
+                      },
+                      "rules": [
+                        {
+                          "if": {
+                            "column": "files_pct",
+                            "fn": "<",
+                            "literal": "95"
+                          },
+                          "value": {
+                            "foregroundColor": "#d03b3b"
+                          }
+                        }
+                      ]
+                    },
+                    "fieldName": "files_pct",
+                    "displayName": "Files collected (%)",
+                    "title": "Files collected (%)",
+                    "order": 8,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "type": "float",
+                    "displayAs": "number",
+                    "numberFormat": "0,0",
+                    "cellFormat": {
+                      "default": {
+                        "foregroundColor": null
+                      },
+                      "rules": [
+                        {
+                          "if": {
+                            "column": "minutes_down",
+                            "fn": ">",
+                            "literal": "72"
+                          },
+                          "value": {
+                            "foregroundColor": "#d03b3b"
+                          }
+                        }
+                      ]
+                    },
+                    "fieldName": "minutes_down",
+                    "displayName": "Downtime (min)",
+                    "title": "Downtime (min)",
+                    "order": 9,
+                    "visible": true,
+                    "alignContent": "left",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "allowSearch": false,
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Day by day",
+                "showDescription": true,
+                "description": "Red numbers are outside their limit"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 8
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#E9EDF3",
+        "dark": "#11161D"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#1B222C"
+      },
+      "widgetBorderColor": {
+        "light": "#FFFFFF",
+        "dark": "#1B222C"
+      },
+      "fontColor": {
+        "light": "#1A2433",
+        "dark": "#EEF0F2"
+      },
+      "selectionColor": {
+        "light": "#257de0",
+        "dark": "#6aabf1"
+      },
+      "visualizationColors": [
+        "#257de0",
+        "#f47230",
+        "#00b894",
+        "#6a4ce2",
+        "#f2a600"
+      ],
+      "widgetHeaderAlignment": "LEFT",
+      "widgetPadding": 16,
+      "widgetCornerRadius": 12,
+      "widgetShadow": 30
+    }
+  }
+}

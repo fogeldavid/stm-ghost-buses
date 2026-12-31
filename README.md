@@ -57,8 +57,8 @@ The tests run the whole pipeline locally and need no accounts or keys. To collec
 lambdas/          collection and the copy to Databricks
 infra/            AWS resources in Terraform
 src/ghostbuses/   decoding, cleaning, labels and report
-databricks/       notebooks that run and check the pipeline
-databricks.yml    the Databricks job
+databricks/       notebooks that run and check the pipeline, and its dashboard
+databricks.yml    the Databricks job and dashboard
 scripts/          one-time check of the live feeds
 tests/            unit tests and a full local run
 ```

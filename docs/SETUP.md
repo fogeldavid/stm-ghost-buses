@@ -64,7 +64,7 @@ AWS projects created through the new sign-up refuse requests from outside accoun
 
 3. Create a service principal (a robot account) named `stm-ghost-buses-copy` for the AWS jobs. Give it `USE CATALOG` on `workspace`, `USE SCHEMA` on `workspace.stm`, and `READ VOLUME` and `WRITE VOLUME` on `workspace.stm.data`. Step 5 also lets it start and view the pipeline job. It needs nothing else.
 4. Create an OAuth secret for it and store the login in AWS as `/stm-ghost-buses/databricks-login`, an encrypted SSM parameter holding `{"client_id": "...", "client_secret": "..."}`. The secret expires after two years.
-5. Run `databricks bundle deploy`. This creates the pipeline job.
+5. Run `databricks bundle deploy`. This creates the pipeline job and the pipeline health dashboard.
 6. Add `databricks_host = "https://YOUR-WORKSPACE"` to `infra/terraform.tfvars` and run `terraform apply` again.
 
 Every day at 10:00 UTC (5 am in Montreal in winter), the copy Lambda copies new files and then starts the pipeline. At 12:00 UTC a second Lambda checks that the pipeline finished, and AWS emails you if it did not. The job has no timer in Databricks, because its timer there stopped without an error in December 2026.
@@ -77,6 +77,8 @@ aws lambda invoke --region us-east-2 --cli-read-timeout 900 \
 ```
 
 After each run, `databricks/check_data.py` checks the last full day and fails the job if the data looks wrong. The limits are at the top of `src/ghostbuses/checks.py`.
+
+To change the dashboard, edit the SQL or `build.py` in `databricks/dashboard/`, run `python databricks/dashboard/build.py`, then `databricks bundle deploy`.
 
 The job redoes the last 3 days, and goes back further by itself when days were missed. To redo older dates, run `databricks bundle run pipeline --params start_date=2026-12-22`.
 
