@@ -12,6 +12,9 @@ def summarize(trips, *columns):
         F.count(F.when(F.col("label") == label, 1)).alias(label)
         for label in ("ran", "cancelled", "ghost", "unknown")
     ]
+    # Part of the cancelled trips, not added to them: riders were told after the start time.
+    late = (F.col("label") == "cancelled") & F.col("cancelled_late")
+    counts.append(F.count(F.when(late, 1)).alias("cancelled_late"))
     known = F.col("ran") + F.col("cancelled") + F.col("ghost")
     return (
         trips.groupBy(*columns)

@@ -40,7 +40,9 @@ def replace_dates(spark, frame, table, column, start, end):
     if spark.catalog.tableExists(table):
         # Delta on Spark 4 fails here if this is written with BETWEEN.
         condition = f"{column} >= '{start}' AND {column} <= '{end}'"
-        writer.mode("overwrite").option("replaceWhere", condition).saveAsTable(table)
+        writer = writer.mode("overwrite").option("replaceWhere", condition)
+        # Lets a new column be added to a table that already exists.
+        writer.option("mergeSchema", "true").saveAsTable(table)
     else:
         writer.partitionBy(column).saveAsTable(table)
 

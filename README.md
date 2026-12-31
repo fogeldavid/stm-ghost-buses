@@ -9,8 +9,8 @@ A streaming data pipeline that measures how many scheduled Montreal bus trips ne
 | Label | Meaning |
 |---|---|
 | Ran | A bus was seen on the trip |
-| Cancelled | The STM marked the trip as cancelled |
-| Ghost | No bus was seen, and the trip was not marked as cancelled |
+| Cancelled | The STM marked the trip as cancelled, and had not put it back on the schedule by its start time |
+| Ghost | No bus was seen, and the trip was still on the schedule |
 | Unknown | The live feed was down, so nobody can say |
 
 A normal weekday has about 17,000 scheduled bus trips. The report will rank routes by ghost rate and compare hours of the day, weekdays and weekends.
@@ -66,6 +66,7 @@ tests/            unit tests and a full local run
 ## Limitations
 
 - A bus with a broken tracker looks like a ghost.
-- A trip that starts but does not finish counts as "ran".
+- A trip that starts but does not finish counts as "ran". In the first eight full days, about 0.5% of those trips were last seen before the halfway stop.
+- A bus that reports its trip but never leaves the first stop also counts as "ran". About 0.3% of those trips moved less than 200 metres. Some may be frozen trackers.
 
 Data comes from the [Société de transport de Montréal](https://www.stm.info/en/about/developers) under the [CC BY 4.0 licence](https://creativecommons.org/licenses/by/4.0/). This project cleans, combines and labels it. The project is not affiliated with or endorsed by the STM.

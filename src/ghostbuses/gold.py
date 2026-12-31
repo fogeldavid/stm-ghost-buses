@@ -9,10 +9,42 @@ AFTER_END = "INTERVAL 30 MINUTES"
 EXTRA_TRIPS = ("ADDED", "UNSCHEDULED", "NEW", "REPLACEMENT", "DUPLICATED")
 
 
+CANCELLED = ("CANCELED", "DELETED")
+
+
+def cancelled_trips(trips, trip_updates):
+    """Trips still marked as cancelled at their start, or cancelled while they should have run.
+
+    STM sometimes cancels a trip and puts it back on the schedule later. Such a trip is
+    expected to run again, so an earlier flag does not count.
+
+    `cancelled_late` marks trips that were still on the schedule when they were due.
+    """
+    keys = ["service_date", "trip_id"]
+    status = F.col("trip_relationship")
+    updates = trip_updates.select(*keys, "feed_ts", "trip_relationship")
+    ever = updates.where(status.isin(*CANCELLED)).select(keys).distinct()
+    before_start = F.when(F.col("feed_ts") <= F.col("start_ts"), F.col("feed_ts"))
+    during = (F.col("feed_ts") > F.col("start_ts")) & (F.col("feed_ts") <= F.col("window_end"))
+    at_start = F.coalesce(F.col("status_at_start").isin(*CANCELLED), F.lit(False))
+    return (
+        updates.join(ever, keys, "left_semi")
+        .join(trips.select(*keys, "start_ts", "window_end"), keys)
+        .groupBy(keys)
+        .agg(
+            # max_by skips rows without a time, so this is the last status before the start.
+            F.max_by(status, before_start).alias("status_at_start"),
+            F.max(during & status.isin(*CANCELLED)).alias("cancelled_during"),
+        )
+        .where(at_start | F.col("cancelled_during"))
+        .select(*keys, F.lit(True).alias("was_cancelled"), (~at_start).alias("cancelled_late"))
+    )
+
+
 def label_trips(schedule, vehicles, trip_updates, outages, now):
     """Label trips whose full window is over. Later trips are left out until they finish.
 
-    A sighting proves a trip ran and a flag proves it was cancelled, so both count even
+    A sighting proves a trip ran and a flag shows it was cancelled, so both count even
     during an outage. Only the absence of a bus needs a working feed.
     """
     trips = (
@@ -35,12 +67,7 @@ def label_trips(schedule, vehicles, trip_updates, outages, now):
             F.max("seen_ts").alias("last_seen_ts"),
         )
     )
-    cancelled = (
-        trip_updates.where(F.col("trip_relationship").isin("CANCELED", "DELETED"))
-        .select(keys)
-        .distinct()
-        .withColumn("was_cancelled", F.lit(True))
-    )
+    cancelled = cancelled_trips(trips, trip_updates)
     overlaps = (F.col("outage_start") < F.col("window_end")) & (
         F.col("outage_end") > F.col("window_start")
     )
@@ -63,7 +90,7 @@ def label_trips(schedule, vehicles, trip_updates, outages, now):
         .join(affected, keys, "left")
         .withColumn("label", label)
         .fillna(0, ["sightings"])
-        .fillna(False, ["was_cancelled", "had_outage"])
+        .fillna(False, ["was_cancelled", "cancelled_late", "had_outage"])
     )
 
 

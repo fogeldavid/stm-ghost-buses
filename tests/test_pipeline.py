@@ -135,6 +135,7 @@ def test_match_rate_and_report(spark, folder):
     summary = report.build_report(spark.table("gold_trip_status"), rates, min_trips=1)
     overall = summary["overall"].first()
     assert (overall.ran, overall.cancelled, overall.ghost, overall.unknown) == (2, 1, 1, 1)
+    assert overall.cancelled_late == 0
     assert overall.ghost_pct == 25.0  # 1 of 4, since the unknown trip is left out
     assert summary["worst_routes"].first().route_short_name == "24"
     assert summary["by_hour"].count() == 3
@@ -165,3 +166,13 @@ def test_missed_days_are_caught_up(spark, folder):
     assert pipeline.date_range(end="2026-12-09", last_labelled=DAY)[0] == date(2026, 11, 30)
     assert pipeline.date_range("2026-12-08", "2026-12-09", DAY)[0] == date(2026, 12, 8)
     assert pipeline.date_range(end="2026-12-09")[0] == date(2026, 12, 7)
+
+
+def test_a_new_column_can_be_added_to_an_existing_table(spark, folder):
+    trips = spark.range(1).selectExpr(f"DATE'{DAY}' AS day", "'a' AS trip_id")
+    pipeline.replace_dates(spark, trips, "grows", "day", DAY, DAY)
+    pipeline.replace_dates(spark, trips.selectExpr("*", "true AS late"), "grows", "day", DAY, DAY)
+    assert [row.asDict() for row in spark.table("grows").collect()] == [
+        {"day": DAY, "trip_id": "a", "late": True}
+    ]
+    spark.sql("DROP TABLE grows")
