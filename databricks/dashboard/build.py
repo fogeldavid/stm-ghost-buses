@@ -72,10 +72,10 @@ def text_tile(field, title, description, size):
 def tile(field, limit, title, description, limit_text, number_format=None):
     """A number with its limit underneath: green inside the limit, red outside.
 
-    `limit` is a column too, so the tile can show it. `limit_text` starts with Minimum
-    or Maximum, and {} stands for the limit.
+    `limit` is a column too, so the tile can show it. {} in `limit_text` stands
+    for the limit. Text that starts with Minimum means higher is better.
     """
-    good, bad = ("<=", ">") if limit_text.startswith("Maximum") else (">=", "<")
+    good, bad = (">=", "<") if limit_text.startswith("Minimum") else ("<=", ">")
     rules = [
         {"condition": {"operator": operator}, "color": color}  # compares with the target
         for operator, color in ((good, GOOD), (bad, BAD))
@@ -114,7 +114,7 @@ def bars(dataset, y, y_title, series, colors, layout, title, description):
             "format": PERCENT,
             "displayName": y_title,
         },
-        "label": {"show": True},
+        "label": {"show": False, "showTotal": True},  # above the bar, not inside it
         "color": {
             "fieldName": series,
             "scale": {"type": "categorical", "mappings": mappings},
@@ -190,7 +190,7 @@ def build():
         ),
         (
             tile("ghost_share", "ghost_limit", "Ghost rate",
-                 "Trips with no bus seen", "Maximum {}", PERCENT),
+                 "Trips with no bus seen", "Normal is under {}", PERCENT),
             4, 1, 1, 3,
         ),
         (text_tile("last_file", "Last file (ET)", "Newest file collected", 17), 5, 1, 1, 3),
@@ -204,7 +204,7 @@ def build():
                 "stack",
                 "Ghost rate by day, last 30 days",
                 "Share of scheduled trips where no bus was seen. Red days are more than 1.5 times "
-                "the recent average, which is the average of up to 14 days before that day.",
+                "the average of the previous 14 days.",
             ),
             0, 4, 6, 7,
         ),

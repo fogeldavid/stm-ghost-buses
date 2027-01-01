@@ -555,7 +555,7 @@
                 "target": {
                   "fieldName": "ghost_limit",
                   "displayName": "Limit",
-                  "formatTemplate": "Maximum {{ @formatted }}",
+                  "formatTemplate": "Normal is under {{ @formatted }}",
                   "format": {
                     "type": "number-percent",
                     "decimalPlaces": {
@@ -681,7 +681,8 @@
                   "displayName": "Share of trips"
                 },
                 "label": {
-                  "show": true
+                  "show": false,
+                  "showTotal": true
                 },
                 "color": {
                   "fieldName": "level",
@@ -712,7 +713,7 @@
                 "showTitle": true,
                 "title": "Ghost rate by day, last 30 days",
                 "showDescription": true,
-                "description": "Share of scheduled trips where no bus was seen. Red days are more than 1.5 times the recent average, which is the average of up to 14 days before that day."
+                "description": "Share of scheduled trips where no bus was seen. Red days are more than 1.5 times the average of the previous 14 days."
               }
             }
           },

@@ -4,7 +4,7 @@ A data pipeline that measures how many scheduled Montreal bus trips never show u
 
 **Status:** collecting live data since December 22, 2026. The data so far covers the holidays, so the first report is planned for February 2027, after several normal weeks.
 
-<img src="docs/images/dashboard.png" width="100%" alt="Pipeline health dashboard for December 30, 2026. Files collected, feed downtime and match rate are within their limits. The ghost rate is 6.3%, above its limit of 4.8%, and a chart shows the daily rate since December 23.">
+<img src="docs/images/dashboard.png" width="100%" alt="Pipeline health dashboard for December 31, 2026. Files collected, feed downtime, match rate and ghost rate are all within their limits. A chart shows the daily ghost rate since December 23, with December 30 in red at 6.3%.">
 
 ## What it measures
 
@@ -32,7 +32,7 @@ A normal weekday has about 17,000 scheduled bus trips. The report will rank rout
 
 A Databricks dashboard shows if the last full day can be trusted. The main numbers have limits and turn red when they go past them. The daily table makes it easy to spot a bad day.
 
-<img src="docs/images/dashboard_table.png" width="100%" alt="Table with one row per day from December 23 to 30, 2026: scheduled trips, trips per label, ghost rate, match rate, files collected and downtime.">
+<img src="docs/images/dashboard_table.png" width="100%" alt="Table with one row per day from December 23 to 31, 2026: scheduled trips, trips per label, ghost rate, match rate, files collected and downtime.">
 
 ## What was hard
 
